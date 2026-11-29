@@ -37,6 +37,8 @@ reliable-outbox 无需分布式事务，也不依赖 MQ 的事务消息能力，
 - **多实例安全**：基于行级租约（`owner_token`）抢占，无需选主。
 - **失败治理**：可配置退避重试、转入死信、人工回放。
 - **管理处置**：按 `msg_id` 批量回放死信、立即重投、强制死信、删除死信。只做状态流转，投递仍由扫描器完成。
+- **可选可观测性**：`reliable-outbox-micrometer` 模块导出投递生命周期计数器与缓存的状态量规，并提供可选的
+  健康检查。快照由接入方自己的调度器刷新，组件不内置调度。
 - **有序保留与清理**：成功消息分批清理；死信保留以便排查。
 - **明确的事务边界**：`sendInTransaction` 加入调用方事务；`sendStandalone` 独立提交。
 
@@ -75,6 +77,7 @@ flowchart LR
 | --- | --- |
 | `reliable-outbox-core` | 核心 SPI、JDBC 仓储、调度投递、扫描、清理、死信处理 |
 | `reliable-outbox-spring-boot-starter` | Spring Boot 自动装配与 `reliable-outbox.*` 配置 |
+| `reliable-outbox-micrometer` | 可选：Micrometer 指标、状态量规与可选的健康检查 |
 | `reliable-outbox-kafka` | Kafka `MessagePublisher` 适配器，复用 Spring Boot 的 `KafkaTemplate` |
 | `reliable-outbox-rocketmq` | 基于 RocketMQ client 5.x 的 `MessagePublisher` 适配器 |
 | `reliable-outbox-sample` | 可直接运行的 Kafka / RocketMQ 示例（H2 + Docker Compose） |
@@ -174,7 +177,47 @@ outboxAdminService.deleteDead(msgIds);            // 删除 DEAD 行
 `OutboxAdminRepository` 时才会装配该服务（`JdbcOutboxRepository` 已内置；可用 `reliable-outbox.admin.enabled=false`
 关闭）。
 
-### 6. 配置
+### 6. 监控（可选）
+
+引入 `reliable-outbox-micrometer` 即可把指标导出到任意 Micrometer 注册表。它仅在存在 `MeterRegistry`
+**bean** 时装配——由 `spring-boot-starter-actuator` 提供，或自行定义；没有时自动不装配，而不会导致启动失败。
+可用 `reliable-outbox.monitoring.enabled=false` 显式关闭。该监听器包裹内置日志监听，开启指标不会丢失去
+DEAD/失败日志。
+
+**事件计数器**（由 `MessageListener` 触发，无需调度）：
+
+| 指标 | 标签 | 含义 |
+| --- | --- | --- |
+| `outbox.dispatched` | `biz_code`、`topic` | 成功投递次数 |
+| `outbox.publish.failed` | `biz_code`、`topic`、`retry_count` | 投递失败次数 |
+| `outbox.dead` | `biz_code`、`topic` | 转入 DEAD 的次数 |
+| `outbox.lease.lost` | `reason` | 投递完成前丢失租约的次数 |
+
+`biz_code` / `topic` 标签默认开启，可用 `reliable-outbox.monitoring.tags.biz-code`、
+`reliable-outbox.monitoring.tags.topic` 关闭以控制基数。
+
+**状态量规**（读取缓存快照，见下）：`outbox.messages{status=pending|sent|dead}` 各状态行数、
+`outbox.pending.oldest.age.seconds` PENDING 最长滞留秒数，以及 `outbox.pending.retries{retry_count}` 按重试
+次数的 PENDING 分布（`0..retry-buckets`，默认 10；超出不导出）。
+
+状态量规**不在抓取时查库**。接入方需像驱动扫描器一样，用自己的调度器刷新快照：
+
+```java
+@Scheduled(fixedDelay = 15_000)
+void refreshOutboxStats() {
+    outboxStatsProvider.refresh();   // 每个聚合一条分组查询
+}
+```
+
+**健康检查**默认关闭（`reliable-outbox.monitoring.health.enabled=true` 开启）。它读取同一快照：从未刷新时
+报告 `UNKNOWN`；最旧 PENDING 滞留超过 `oldest-pending-threshold`（默认 5m）或快照超过 `stale-threshold`
+（默认 60s）未刷新时报告 `DEGRADED`；否则 `UP`。DEAD 仅作为明细暴露，不参与健康判定——DEAD 行按设计长期
+保留，用它判定会让实例永久 `DEGRADED`。
+
+Kafka 示例已接入 `spring-boot-starter-actuator` 与本模块：启动后可访问
+`/actuator/metrics/outbox.dispatched` 或 `/actuator/health` 直接查看。
+
+### 7. 配置
 
 核心配置项以 `reliable-outbox` 为前缀，常用的几项如下：
 
@@ -192,6 +235,13 @@ outboxAdminService.deleteDead(msgIds);            // 删除 DEAD 行
 | `limits.headers-bytes` | 1024 | headers 字节上限（`VARCHAR(1024)` 上限） |
 | `admin.enabled` | true | 是否装配 `OutboxAdminService` |
 | `admin.chunk-size` | 20 | 管理处置每条 SQL 处理的 `msg_id` 上限 |
+| `monitoring.enabled` | true | 是否装配 Micrometer 集成 |
+| `monitoring.retry-buckets` | 10 | `outbox.pending.retries` 导出的最大 `retry_count` 桶 |
+| `monitoring.tags.biz-code` | true | 事件计数器是否附带 `biz_code` 标签 |
+| `monitoring.tags.topic` | true | 事件计数器是否附带 `topic` 标签 |
+| `monitoring.health.enabled` | false | 是否装配 `OutboxHealthIndicator` |
+| `monitoring.health.oldest-pending-threshold` | 5m | 最旧 PENDING 超过该时长判为 `DEGRADED` |
+| `monitoring.health.stale-threshold` | 60s | 快照超过该时长未刷新判为 `DEGRADED` |
 
 ```yaml
 reliable-outbox:
@@ -203,6 +253,7 @@ reliable-outbox:
 ```
 
 broker 专属配置（如 `reliable-outbox.kafka.send-timeout`，默认 5 秒）由对应适配模块提供，见第 2 步。
+`monitoring.*` 仅在引入 `reliable-outbox-micrometer` 时生效，见第 6 步。
 
 ## 投递语义
 
