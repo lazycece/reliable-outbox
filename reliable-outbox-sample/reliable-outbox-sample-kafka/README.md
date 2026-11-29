@@ -137,10 +137,10 @@ curl -s 'http://localhost:8080/actuator/metrics/outbox.dead?tag=biz_code:order'
 **状态量规**（读取缓存快照，由示例的 `sample.outbox.stats-interval-ms`＝1000ms 周期刷新）：
 
 ```bash
-# 各状态行数
-curl -s 'http://localhost:8080/actuator/metrics/outbox.messages?tag=status=sent'
-curl -s 'http://localhost:8080/actuator/metrics/outbox.messages?tag=status=pending'
-curl -s 'http://localhost:8080/actuator/metrics/outbox.messages?tag=status=dead'
+# 各状态行数（标签过滤用冒号 key:value）
+curl -s 'http://localhost:8080/actuator/metrics/outbox.messages?tag=status:sent'
+curl -s 'http://localhost:8080/actuator/metrics/outbox.messages?tag=status:pending'
+curl -s 'http://localhost:8080/actuator/metrics/outbox.messages?tag=status:dead'
 # PENDING 最长滞留秒数
 curl -s 'http://localhost:8080/actuator/metrics/outbox.pending.oldest.age.seconds'
 # 按 retry_count 的 PENDING 分布（示例 retry-buckets 默认 10）
