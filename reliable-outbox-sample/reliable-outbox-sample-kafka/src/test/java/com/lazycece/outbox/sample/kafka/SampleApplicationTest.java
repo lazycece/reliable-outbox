@@ -22,6 +22,8 @@ import com.lazycece.outbox.sample.common.model.Order;
 import com.lazycece.outbox.sample.common.repository.OrderRepository;
 import com.lazycece.outbox.sample.common.service.OrderService;
 import com.lazycece.outbox.sample.common.service.PlaceOrderRequest;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -56,6 +58,9 @@ class SampleApplicationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
     @Test
     void placingOrderPersistsOrderAndOutboxMessageThenMarksItSent() throws Exception {
         Order order = orderService.placeOrder(
@@ -65,6 +70,25 @@ class SampleApplicationTest {
         assertThat(awaitSent()).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT payload FROM t_outbox", String.class)).contains(order.id());
+        assertThat(awaitDispatchedMetric()).isGreaterThanOrEqualTo(1.0);
+    }
+
+    private double awaitDispatchedMetric() throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        double dispatched = 0;
+        while (System.nanoTime() < deadline) {
+            dispatched = meterRegistry.get("outbox.dispatched")
+                    .tag("biz_code", "order")
+                    .tag("topic", OrderService.TOPIC)
+                    .counters().stream()
+                    .mapToDouble(Counter::count)
+                    .sum();
+            if (dispatched >= 1.0) {
+                return dispatched;
+            }
+            Thread.sleep(100);
+        }
+        return dispatched;
     }
 
     private int awaitSent() throws InterruptedException {
