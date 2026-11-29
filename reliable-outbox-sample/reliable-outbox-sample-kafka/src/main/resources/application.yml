@@ -44,8 +44,22 @@ reliable-outbox:
     jitter: 500ms
   kafka:
     send-timeout: 3s
+  monitoring:
+    health:
+      enabled: true
+
+# Expose the Micrometer metrics and the outbox health indicator.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: always
 
 sample:
   outbox:
     scan-interval-ms: 1000
     clean-interval-ms: 600000
+    stats-interval-ms: 1000

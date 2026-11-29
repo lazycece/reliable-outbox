@@ -564,6 +564,8 @@ public class OutboxAdminService { /* replayDead/retryPendingNow/markDead/deleteD
 | `admin.enabled` | true | 是否为仓储装配 `OutboxAdminService`（需仓储实现管理写接口） |
 | `admin.chunk-size` | 20 | 管理处置每次 SQL 处理的 `msg_id` 上限，超出分块 |
 
+`reliable-outbox.monitoring.*` 属于可选的 `reliable-outbox-micrometer` 模块，见 9.2。
+
 约定：
 
 - 启动校验覆盖几类易静默失效的配置：线程数、队列容量、批次大小、重试次数、`admin.chunk-size` 均需 ≥ 1；
@@ -642,21 +644,54 @@ public class OutboxAdminService { /* replayDead/retryPendingNow/markDead/deleteD
 
 ### 9.2 监控指标
 
-建议通过 `MessageListener` 接入 Micrometer，重点关注：
+组件提供可选的 `reliable-outbox-micrometer` 模块，`core` 侧以 SPI（`OutboxStatsRepository` /
+`OutboxStatsProvider`）暴露统计能力，Micrometer 只是官方实现；未引入该模块时不影响核心功能。
 
-- Outbox 总行数与各状态数量。
-- PENDING 积压量、最长滞留时间，以及按 `retry_count` 的重试分布。
-- DEAD 数量，应作为关键告警指标。
-- 投递成功率、平均投递延迟、发布超时次数。
-- 扫描耗时、单轮扫描条数、线程池拒绝次数，以及 `markSent` 失败次数（重复投递的风险信号）。
-- 清理任务的执行频率与删除行数。
+该模块仅在存在 `MeterRegistry` bean（通常由 Actuator 提供）时装配，否则自动跳过而不会导致启动失败。
+其监听器与默认日志监听组合（`CompositeMessageListener`），开启指标不会丢失去 DEAD/失败日志。
+
+**事件计数器**（由 `MicrometerMessageListener` 接在 `MessageListener` 上，无需调度）：
+
+- `outbox.dispatched`（`biz_code`、`topic`）：成功发布次数。
+- `outbox.publish.failed`（`biz_code`、`topic`、`retry_count`）：发布失败次数。
+- `outbox.dead`（`biz_code`、`topic`）：进入 DEAD 的次数，关键告警指标。
+- `outbox.lease.lost`（`reason`）：发布完成前丢失租约的次数。
+
+`biz_code` / `topic` 标签默认开启，可用 `reliable-outbox.monitoring.tags.*` 关闭以控制基数。
+
+**状态量规**（读缓存快照）：`outbox.messages{status=pending|sent|dead}` 各状态行数、
+`outbox.pending.oldest.age.seconds` PENDING 最长滞留秒数、`outbox.pending.retries{retry_count}`
+按重试次数的 PENDING 分布（`0..retry-buckets`，默认 10）。
+
+状态量规不在抓取时查库。接入方需用自己的调度器调用 `outboxStatsProvider.refresh()` 刷新快照
+（每个聚合一条分组查询），与驱动扫描器的方式一致；组件不内置调度。
+
+**健康检查**默认关闭（`reliable-outbox.monitoring.health.enabled=true` 开启）。未刷新过时报告
+`UNKNOWN`；最旧 PENDING 滞留超过 `health.oldest-pending-threshold`（默认 5m）或快照超过
+`health.stale-threshold`（默认 60s）未见刷新时报告 `DEGRADED`；否则 `UP`。DEAD 仅作为明细暴露，
+不参与健康判定——DEAD 行按设计长期保留，用它判定会让实例永久 DEGRADED。
+
+以上配置均以 `reliable-outbox.monitoring` 为前缀，仅在引入该模块时生效：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | true | 是否装配 Micrometer 集成（监听器、量规、健康检查） |
+| `retry-buckets` | 10 | `outbox.pending.retries` 导出的最大 `retry_count` 桶 |
+| `tags.biz-code` | true | 事件计数器是否附带 `biz_code` 标签 |
+| `tags.topic` | true | 事件计数器是否附带 `topic` 标签 |
+| `health.enabled` | false | 是否装配健康检查 |
+| `health.oldest-pending-threshold` | 5m | 最旧 PENDING 超过该时长判为 DEGRADED |
+| `health.stale-threshold` | 60s | 快照超过该时长未刷新判为 DEGRADED |
 
 ### 9.3 告警
 
-- DEAD 一旦出现立即告警，内容携带 `msgId / bizCode / topic / retryCount / lastError`。
-- PENDING 积压超过阈值、投递成功率低于阈值。
-- `markSent` 失败、线程池持续拒绝、扫描长时间未执行。
-- Outbox 表持续增长；DEAD 数量增长单独告警。
+告警规则直接建立在 9.2 的指标之上：
+
+- DEAD 一旦出现立即告警（`outbox.dead`），内容携带 `msgId / bizCode / topic / retryCount / lastError`。
+- PENDING 积压超过阈值（`outbox.messages{status=pending}`、`outbox.pending.oldest.age.seconds`），或某一
+  时间窗内 `outbox.publish.failed` 增速异常。
+- `outbox.lease.lost` 反复出现，通常意味着投递超时或实例异常退出，需排查 Broker 与进程健康。
+- SENT 状态行数持续增长说明清理跟不上（`outbox.messages{status=sent}`）；DEAD 数量增长单独告警。
 
 告警需去重与限流，避免死信风暴。
 

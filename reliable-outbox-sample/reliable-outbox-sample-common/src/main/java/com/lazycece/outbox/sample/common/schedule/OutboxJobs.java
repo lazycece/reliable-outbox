@@ -16,9 +16,11 @@
 package com.lazycece.outbox.sample.common.schedule;
 
 import com.lazycece.outbox.core.clean.OutboxCleaner;
+import com.lazycece.outbox.core.monitoring.OutboxStatsProvider;
 import com.lazycece.outbox.core.scan.MessageScanner;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -35,10 +37,13 @@ public class OutboxJobs {
 
     private final MessageScanner messageScanner;
     private final OutboxCleaner outboxCleaner;
+    private final ObjectProvider<OutboxStatsProvider> outboxStatsProvider;
 
-    public OutboxJobs(MessageScanner messageScanner, OutboxCleaner outboxCleaner) {
+    public OutboxJobs(MessageScanner messageScanner, OutboxCleaner outboxCleaner,
+            ObjectProvider<OutboxStatsProvider> outboxStatsProvider) {
         this.messageScanner = messageScanner;
         this.outboxCleaner = outboxCleaner;
+        this.outboxStatsProvider = outboxStatsProvider;
     }
 
     @Scheduled(fixedDelayString = "${sample.outbox.scan-interval-ms:1000}")
@@ -60,6 +65,20 @@ public class OutboxJobs {
             outboxCleaner.clean();
         } catch (Exception ex) {
             log.error("outbox clean failed", ex);
+        }
+    }
+
+    // State metrics read a cached snapshot; refresh it from your own scheduler.
+    @Scheduled(fixedDelayString = "${sample.outbox.stats-interval-ms:15000}")
+    public void refreshStats() {
+        OutboxStatsProvider provider = outboxStatsProvider.getIfAvailable();
+        if (provider == null) {
+            return;
+        }
+        try {
+            provider.refresh();
+        } catch (Exception ex) {
+            log.error("outbox stats refresh failed", ex);
         }
     }
 }

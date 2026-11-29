@@ -43,6 +43,9 @@ You get end-to-end eventual consistency with a plain relational database and any
 - **Failure handling** — configurable backoff retries, dead-letter state, and manual replay.
 - **Management operations** — batch, `msg_id`-based dead-letter replay, immediate retry, forced dead
   marking, and dead-letter deletion. State-only; the scanner still performs delivery.
+- **Optional observability** — a `reliable-outbox-micrometer` module exports lifecycle counters and
+  cached state gauges, plus an opt-in health indicator. The snapshot is refreshed from your own
+  scheduler; no scheduler is embedded.
 - **Bounded retention** — successful messages are deleted in batches; dead letters are retained for
   investigation.
 - **Explicit transaction boundaries** — `sendInTransaction` joins the caller's transaction;
@@ -83,6 +86,7 @@ flowchart LR
 | --- | --- |
 | `reliable-outbox-core` | Core SPI, JDBC repository, dispatcher, scanner, cleaner, dead-letter handling |
 | `reliable-outbox-spring-boot-starter` | Spring Boot auto-configuration and `reliable-outbox.*` properties |
+| `reliable-outbox-micrometer` | Optional Micrometer metrics, state gauges, and opt-in health indicator |
 | `reliable-outbox-kafka` | Kafka `MessagePublisher` adapter, reusing Spring Boot's `KafkaTemplate` |
 | `reliable-outbox-rocketmq` | RocketMQ `MessagePublisher` adapter on RocketMQ client 5.x |
 | `reliable-outbox-sample` | Runnable Kafka and RocketMQ demos (H2 + Docker Compose) |
@@ -185,9 +189,52 @@ All four are idempotent conditional updates; operations on PENDING rows also req
 they never race an in-flight dispatcher into a double publish. Inputs are chunked by
 `reliable-outbox.admin.chunk-size` (default 20). The service is auto-registered only when the active
 `OutboxRepository` also implements `OutboxAdminRepository` (built in for `JdbcOutboxRepository`;
-disable with `reliable-outbox.admin.enabled=false`). 
+disable with `reliable-outbox.admin.enabled=false`).
 
-### 6. Configure
+### 6. Monitoring (optional)
+
+Add `reliable-outbox-micrometer` to export metrics to any Micrometer registry. It activates only
+when a `MeterRegistry` **bean** exists — bring one via `spring-boot-starter-actuator` or define it
+yourself; without one the module stays inert instead of failing startup. Disable explicitly with
+`reliable-outbox.monitoring.enabled=false`. The metric listener wraps the built-in logging listener,
+so DEAD/failure logs are preserved when metrics are enabled.
+
+**Event counters** (fed by `MessageListener`, no scheduler needed):
+
+| Metric | Tags | Meaning |
+| --- | --- | --- |
+| `outbox.dispatched` | `biz_code`, `topic` | Successful publishes |
+| `outbox.publish.failed` | `biz_code`, `topic`, `retry_count` | Failed publish attempts |
+| `outbox.dead` | `biz_code`, `topic` | Messages moved to DEAD |
+| `outbox.lease.lost` | `reason` | Lease lost before publish completed |
+
+`biz_code` / `topic` tags are on by default; toggle with `reliable-outbox.monitoring.tags.biz-code`
+and `reliable-outbox.monitoring.tags.topic` to control cardinality.
+
+**State gauges** (read a cached snapshot — see below): `outbox.messages{status=pending|sent|dead}`,
+`outbox.pending.oldest.age.seconds`, and `outbox.pending.retries{retry_count}` for buckets
+`0..retry-buckets` (default 10; higher retry counts are not exported).
+
+State gauges **do not query the database on scrape**. The stats provider caches a snapshot that you
+refresh from your own scheduler, the same way you drive the scanner:
+
+```java
+@Scheduled(fixedDelay = 15_000)
+void refreshOutboxStats() {
+    outboxStatsProvider.refresh();   // one grouped query per aggregate
+}
+```
+
+**Health indicator** is opt-in (`reliable-outbox.monitoring.health.enabled=true`, default off). It
+reads the same snapshot and reports `UNKNOWN` until the first refresh, `DEGRADED` when PENDING has
+been backlogged longer than `oldest-pending-threshold` (default 5m) or the snapshot is older than
+`stale-threshold` (default 60s), and `UP` otherwise. DEAD count is exposed as a detail only — it is
+never used for the health status, because DEAD rows are retained indefinitely by design.
+
+The Kafka sample wires `spring-boot-starter-actuator` and this module: run it and query
+`/actuator/metrics/outbox.dispatched` or `/actuator/health` to see it live.
+
+### 7. Configure
 
 Core properties use the `reliable-outbox` prefix. The most commonly tuned ones:
 
@@ -205,6 +252,13 @@ Core properties use the `reliable-outbox` prefix. The most commonly tuned ones:
 | `limits.headers-bytes` | 1024 | Max headers size (`VARCHAR(1024)` limit) |
 | `admin.enabled` | true | Whether `OutboxAdminService` is registered |
 | `admin.chunk-size` | 20 | `msg_id` count per admin SQL statement |
+| `monitoring.enabled` | true | Whether the Micrometer integration is registered |
+| `monitoring.retry-buckets` | 10 | Highest `retry_count` bucket exported by `outbox.pending.retries` |
+| `monitoring.tags.biz-code` | true | Attach `biz_code` tag to event counters |
+| `monitoring.tags.topic` | true | Attach `topic` tag to event counters |
+| `monitoring.health.enabled` | false | Register the `OutboxHealthIndicator` |
+| `monitoring.health.oldest-pending-threshold` | 5m | DEGRADED when the oldest PENDING exceeds this age |
+| `monitoring.health.stale-threshold` | 60s | DEGRADED when the stats snapshot is older than this |
 
 ```yaml
 reliable-outbox:
@@ -216,7 +270,8 @@ reliable-outbox:
 ```
 
 Broker-specific keys (e.g. `reliable-outbox.kafka.send-timeout`, default 5s) live with the adapter
-module — see step 2.
+module — see step 2. The `monitoring.*` keys apply only when `reliable-outbox-micrometer` is on the
+classpath — see step 6.
 
 ## Delivery semantics
 

@@ -1,0 +1,3 @@
+com.lazycece.outbox.micrometer.autoconfigure.MicrometerListenerAutoConfiguration
+com.lazycece.outbox.micrometer.autoconfigure.MicrometerStatsAutoConfiguration
+com.lazycece.outbox.micrometer.autoconfigure.MicrometerHealthAutoConfiguration
