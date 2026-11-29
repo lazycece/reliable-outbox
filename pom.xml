@@ -35,6 +35,7 @@
 
     <modules>
         <module>reliable-outbox-core</module>
+        <module>reliable-outbox-micrometer</module>
         <module>reliable-outbox-spring-boot-starter</module>
         <module>reliable-outbox-kafka</module>
         <module>reliable-outbox-rocketmq</module>
@@ -83,6 +84,11 @@
             <dependency>
                 <groupId>com.lazycece.outbox</groupId>
                 <artifactId>reliable-outbox-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.lazycece.outbox</groupId>
+                <artifactId>reliable-outbox-micrometer</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
