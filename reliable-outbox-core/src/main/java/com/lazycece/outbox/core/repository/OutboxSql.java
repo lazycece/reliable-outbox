@@ -182,4 +182,13 @@ final class OutboxSql {
             DELETE FROM %s
              WHERE msg_id IN (%s)
                AND status = ?""";
+
+    static final String COUNT_BY_STATUS =
+            "SELECT status, COUNT(*) AS cnt FROM %s GROUP BY status";
+
+    static final String OLDEST_PENDING_CREATED_AT =
+            "SELECT MIN(created_at) FROM %s WHERE status = ?";
+
+    static final String PENDING_RETRY_DISTRIBUTION =
+            "SELECT retry_count, COUNT(*) AS cnt FROM %s WHERE status = ? GROUP BY retry_count";
 }

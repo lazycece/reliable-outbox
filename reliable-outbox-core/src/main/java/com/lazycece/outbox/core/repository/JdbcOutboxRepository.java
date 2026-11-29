@@ -18,6 +18,7 @@ package com.lazycece.outbox.core.repository;
 import com.lazycece.outbox.core.admin.OutboxAdminRepository;
 import com.lazycece.outbox.core.model.OutboxMessage;
 import com.lazycece.outbox.core.model.OutboxStatus;
+import com.lazycece.outbox.core.monitoring.OutboxStatsRepository;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -25,7 +26,10 @@ import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -36,7 +40,8 @@ import org.springframework.jdbc.support.KeyHolder;
 /**
  * @author lazycece
  */
-public class JdbcOutboxRepository implements OutboxRepository, OutboxAdminRepository {
+public class JdbcOutboxRepository implements OutboxRepository, OutboxAdminRepository,
+        OutboxStatsRepository {
 
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
 
@@ -292,6 +297,34 @@ public class JdbcOutboxRepository implements OutboxRepository, OutboxAdminReposi
         params[msgIds.size()] = STATUS_DEAD;
         return jdbcTemplate.update(
                 OutboxSql.DELETE_DEAD.formatted(tableName, inSql), params);
+    }
+
+    @Override
+    public Map<OutboxStatus, Long> countByStatus() {
+        Map<OutboxStatus, Long> result = new EnumMap<>(OutboxStatus.class);
+        for (OutboxStatus status : OutboxStatus.values()) {
+            result.put(status, 0L);
+        }
+        jdbcTemplate.query(sql(OutboxSql.COUNT_BY_STATUS), rs -> {
+            result.put(OutboxStatus.fromCode(rs.getInt("status")), rs.getLong("cnt"));
+        });
+        return result;
+    }
+
+    @Override
+    public LocalDateTime oldestPendingCreatedAt() {
+        List<LocalDateTime> result = jdbcTemplate.queryForList(
+                sql(OutboxSql.OLDEST_PENDING_CREATED_AT), LocalDateTime.class, STATUS_PENDING);
+        return result.isEmpty() ? null : result.get(0);
+    }
+
+    @Override
+    public Map<Integer, Long> pendingRetryDistribution() {
+        Map<Integer, Long> result = new HashMap<>();
+        jdbcTemplate.query(sql(OutboxSql.PENDING_RETRY_DISTRIBUTION), rs -> {
+            result.put(rs.getInt("retry_count"), rs.getLong("cnt"));
+        }, STATUS_PENDING);
+        return result;
     }
 
     private static String placeholders(int size) {
